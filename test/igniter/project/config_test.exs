@@ -600,6 +600,199 @@ defmodule Igniter.Project.ConfigTest do
       config :fake, foo: [bar: "baz"]
       """)
     end
+
+    test "creates configuration as a commented hint" do
+      test_project()
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:foo, :bar],
+        "baz",
+        commented?: true
+      )
+      |> assert_creates("config/fake.exs", """
+      import Config
+      # config :fake, foo: [bar: "baz"]
+      """)
+    end
+
+    test "adding a commented hint preserves an existing active value" do
+      igniter =
+        test_project(
+          files: %{
+            "config/config.exs" => """
+            import Config
+            config :my_app, enabled: false
+            """
+          }
+        )
+        |> Igniter.Project.Config.configure(
+          "config.exs",
+          :my_app,
+          [:enabled],
+          true,
+          commented?: true
+        )
+
+      source = Rewrite.source!(igniter.rewrite, "config/config.exs")
+      content = Rewrite.Source.get(source, :content)
+
+      assert Config.Reader.eval!(
+               "config/config.exs",
+               content,
+               []
+             )[:my_app][:enabled] == false
+
+      assert content =~ "# config :my_app, enabled: true"
+    end
+
+    test "adding a commented hint preserves an existing module configuration" do
+      igniter =
+        test_project(
+          files: %{
+            "config/config.exs" => """
+            import Config
+            config :my_app, MyApp.Endpoint, enabled: false
+            """
+          }
+        )
+        |> Igniter.Project.Config.configure(
+          "config.exs",
+          :my_app,
+          [MyApp.Endpoint, :enabled],
+          true,
+          commented?: true
+        )
+
+      source = Rewrite.source!(igniter.rewrite, "config/config.exs")
+      content = Rewrite.Source.get(source, :content)
+
+      assert Config.Reader.eval!(
+               "config/config.exs",
+               content,
+               []
+             )[:my_app][MyApp.Endpoint][:enabled] == false
+
+      assert content =~ "# config :my_app, MyApp.Endpoint, enabled: true"
+    end
+
+    test "creates a commented hint with explanatory comments" do
+      test_project()
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:enabled],
+        true,
+        commented?: true,
+        leading_comments: ["Uncomment to enable this feature."],
+        trailing_comments: ["Restart after changing this."]
+      )
+      |> assert_creates("config/fake.exs", """
+      import Config
+      # Uncomment to enable this feature.
+      # config :fake, enabled: true
+      # Restart after changing this.
+      """)
+    end
+
+    test "does not duplicate a commented hint when run twice" do
+      igniter =
+        test_project()
+        |> Igniter.Project.Config.configure(
+          "fake.exs",
+          :fake,
+          [:enabled],
+          true,
+          commented?: true
+        )
+        |> apply_igniter!()
+
+      igniter
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:enabled],
+        true,
+        commented?: true
+      )
+      |> assert_unchanged()
+    end
+
+    test "a hint in another scope does not prevent insertion" do
+      igniter =
+        test_project(
+          files: %{
+            "config/fake.exs" => """
+            import Config
+
+            if config_env() == :prod do
+              # config :fake, enabled: true
+            end
+            """
+          }
+        )
+        |> Igniter.Project.Config.configure(
+          "fake.exs",
+          :fake,
+          [:enabled],
+          true,
+          commented?: true
+        )
+
+      source = Rewrite.source!(igniter.rewrite, "config/fake.exs")
+      content = Rewrite.Source.get(source, :content)
+
+      config =
+        Config.Reader.eval!(
+          "config/fake.exs",
+          content,
+          env: :dev
+        )
+
+      assert Keyword.get(config, :fake, []) == []
+
+      assert length(
+               Regex.scan(
+                 ~r/^\s*# config :fake, enabled: true\s*$/m,
+                 content
+               )
+             ) == 2
+    end
+
+    test "does not duplicate a commented hint in an environment scope" do
+      igniter =
+        test_project(
+          files: %{
+            "config/fake.exs" => """
+            import Config
+
+            if config_env() == :prod do
+              config :fake, enabled: false
+            end
+            """
+          }
+        )
+        |> Igniter.Project.Config.configure(
+          "fake.exs",
+          :fake,
+          [:enabled],
+          true,
+          commented?: true,
+          env: :prod
+        )
+        |> apply_igniter!()
+
+      igniter
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:enabled],
+        true,
+        commented?: true,
+        env: :prod
+      )
+      |> assert_unchanged()
+    end
   end
 
   @tag :regression
