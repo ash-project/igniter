@@ -595,6 +595,7 @@ defmodule Igniter.Code.Common do
       end
     end)
   end
+
   @doc false
   # Plain quoted AST (e.g. from `quote`) contains bare literals. The formatter's
   # normalizer wraps those, but it does not normalize the value of a keyword or map
