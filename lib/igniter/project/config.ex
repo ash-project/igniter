@@ -277,6 +277,12 @@ defmodule Igniter.Project.Config do
   * `in_scope` - Cursor patterns that scope where the configuration change is applied.
     See `Igniter.Code.Common.move_to_cursor_match_in_scope/2`.
   * `on_scope_missing` - `t:on_scope_missing/0`. What to do when the scope cannot be found. Defaults to `:error`.
+  * `commented?` - When `true`, inserts a separate commented configuration
+  hint without changing existing active configuration. Defaults to `false`.
+  * `:leading_comments` - A list of strings placed before the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
+  * `:trailing_comments` - A list of strings placed after the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
   """
   @spec configure(
           Igniter.t(),
@@ -318,7 +324,10 @@ defmodule Igniter.Project.Config do
             {:ok, scoped_zipper} ->
               modify_config_code(scoped_zipper, config_path, app_name, value,
                 updater: updater,
-                after: opts[:after]
+                after: opts[:after],
+                commented?: Keyword.get(opts, :commented?, false),
+                leading_comments: Keyword.get(opts, :leading_comments, []),
+                trailing_comments: Keyword.get(opts, :trailing_comments, [])
               )
 
             {:warning, warning} ->
@@ -506,6 +515,12 @@ defmodule Igniter.Project.Config do
 
   * `updater` - `t:updater/0`. A function that takes a zipper at a currently configured value and returns a new zipper with the value updated.
   * `after` - `t:after_predicate/0`. Moves to the last node that matches the predicate.
+  * `commented?` - When `true`, inserts a separate commented configuration
+  hint without changing existing active configuration. Defaults to `false`.
+  * `:leading_comments` - A list of strings placed before the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
+  * `:trailing_comments` - A list of strings placed after the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
   """
 
   @spec modify_configuration_code(
@@ -519,9 +534,17 @@ defmodule Igniter.Project.Config do
     updater = get_updater(opts, value)
 
     Igniter.Code.Common.within(zipper, fn zipper ->
+      scope_zipper = zipper
       zipper = move_to_after(zipper, opts[:after])
 
-      case try_update_three_arg(zipper, config_path, app_name, value, updater) do
+      three_arg_result =
+        if Keyword.get(opts, :commented?, false) do
+          :error
+        else
+          try_update_three_arg(zipper, config_path, app_name, value, updater)
+        end
+
+      case three_arg_result do
         :halt ->
           {:ok, zipper}
 
@@ -535,7 +558,14 @@ defmodule Igniter.Project.Config do
           {:ok, zipper}
 
         :error ->
-          case try_update_two_arg(zipper, config_path, app_name, value, updater) do
+          two_arg_result =
+            if Keyword.get(opts, :commented?, false) do
+              :error
+            else
+              try_update_two_arg(zipper, config_path, app_name, value, updater)
+            end
+
+          case two_arg_result do
             :halt ->
               {:ok, zipper}
 
@@ -549,6 +579,9 @@ defmodule Igniter.Project.Config do
               {:ok, zipper}
 
             :error ->
+              insertion_opts =
+                Keyword.take(opts, [:commented?, :leading_comments, :trailing_comments])
+
               [first | rest] = config_path
               value = Common.normalize_quoted(value)
 
@@ -560,39 +593,54 @@ defmodule Igniter.Project.Config do
                   {:config, [], [app_name, first, Igniter.Code.Keyword.keywordify(rest, value)]}
                 end
 
-              case Igniter.Code.Function.move_to_function_call_in_current_scope(
-                     zipper,
-                     :import,
-                     1,
-                     fn function_call ->
-                       Igniter.Code.Function.argument_matches_predicate?(
-                         function_call,
-                         0,
-                         &Common.nodes_equal?(&1, Config)
-                       )
-                     end
-                   ) do
-                {:ok, zipper} ->
-                  zipper
-                  |> Zipper.right()
-                  |> case do
-                    nil ->
-                      {:ok, Common.add_code(zipper, config)}
+              if Keyword.get(opts, :commented?, false) and
+                   configuration_hint_present?(scope_zipper, config, insertion_opts) do
+                {:ok, scope_zipper}
+              else
+                case Igniter.Code.Function.move_to_function_call_in_current_scope(
+                       zipper,
+                       :import,
+                       1,
+                       fn function_call ->
+                         Igniter.Code.Function.argument_matches_predicate?(
+                           function_call,
+                           0,
+                           &Common.nodes_equal?(&1, Config)
+                         )
+                       end
+                     ) do
+                  {:ok, zipper} ->
+                    zipper
+                    |> Zipper.right()
+                    |> case do
+                      nil ->
+                        {:ok, Common.add_code(zipper, config, insertion_opts)}
 
-                    zipper ->
-                      {:ok, Common.add_code(zipper, config, placement: :before)}
-                  end
+                      zipper ->
+                        {:ok,
+                         Common.add_code(
+                           zipper,
+                           config,
+                           Keyword.put(insertion_opts, :placement, :before)
+                         )}
+                    end
 
-                :error ->
-                  zipper
-                  |> Zipper.right()
-                  |> case do
-                    nil ->
-                      {:ok, Common.add_code(zipper, config)}
+                  :error ->
+                    zipper
+                    |> Zipper.right()
+                    |> case do
+                      nil ->
+                        {:ok, Common.add_code(zipper, config, insertion_opts)}
 
-                    zipper ->
-                      {:ok, Common.add_code(zipper, config, placement: :before)}
-                  end
+                      zipper ->
+                        {:ok,
+                         Common.add_code(
+                           zipper,
+                           config,
+                           Keyword.put(insertion_opts, :placement, :before)
+                         )}
+                    end
+                end
               end
           end
       end
@@ -600,6 +648,130 @@ defmodule Igniter.Project.Config do
     |> case do
       :halt -> {:ok, zipper}
       other -> other
+    end
+  end
+
+  defp configuration_hint_present?(scope_zipper, config, opts) do
+    leading =
+      opts
+      |> Keyword.get(:leading_comments, [])
+      |> Enum.flat_map(&String.split(&1, "\n"))
+
+    code =
+      config
+      |> Common.use_aliases(scope_zipper)
+      |> Sourceror.to_string()
+      |> String.split("\n")
+
+    trailing =
+      opts
+      |> Keyword.get(:trailing_comments, [])
+      |> Enum.flat_map(&String.split(&1, "\n"))
+
+    expected =
+      (leading ++ code ++ trailing)
+      |> Enum.map(fn
+        "" -> "#"
+        line -> "# " <> line
+      end)
+
+    groups =
+      scope_comment_groups(scope_zipper.node) ++
+        enclosing_scope_comment_groups(scope_zipper)
+
+    Enum.any?(groups, fn comments ->
+      comments
+      |> Enum.map(& &1.text)
+      |> Enum.chunk_every(length(expected), 1, :discard)
+      |> Enum.any?(&(&1 == expected))
+    end)
+  end
+
+  defp scope_comment_groups({_, meta, _} = node) when is_list(meta) do
+    leading = Keyword.get(meta, :leading_comments, [])
+
+    trailing =
+      if Keyword.has_key?(meta, :do) and Keyword.has_key?(meta, :end) do
+        []
+      else
+        Keyword.get(meta, :trailing_comments, [])
+      end
+
+    children =
+      if Common.extendable_block?(node) do
+        {:__block__, _, expressions} = node
+        Enum.flat_map(expressions, &scope_comment_groups/1)
+      else
+        []
+      end
+
+    [leading, trailing] ++ children
+  end
+
+  defp scope_comment_groups(_), do: []
+
+  defp enclosing_scope_comment_groups(zipper) do
+    case Zipper.up(zipper) do
+      nil ->
+        case Zipper.supertree(zipper) do
+          nil -> []
+          outer -> enclosing_scope_comment_groups(outer)
+        end
+
+      %Zipper{
+        node: {{:__block__, key_meta, [key]}, _body}
+      } = branch
+      when key in [:do, :else, :rescue, :catch, :after] ->
+        branch_comment_groups(branch, key_meta[:line])
+
+      _ ->
+        []
+    end
+  end
+
+  defp branch_comment_groups(branch, start_line) do
+    result =
+      Common.move_upwards(branch, fn zipper ->
+        case zipper.node do
+          {_, meta, _} when is_list(meta) ->
+            Keyword.has_key?(meta, :do) and
+              Keyword.has_key?(meta, :end)
+
+          _ ->
+            false
+        end
+      end)
+
+    case result do
+      {:ok, enclosing} ->
+        {_, meta, _} = enclosing.node
+
+        end_line =
+          case Zipper.right(branch) do
+            %Zipper{
+              node: {{:__block__, next_meta, [_]}, _}
+            } ->
+              next_meta[:line]
+
+            _ ->
+              get_in(meta, [:end, :line])
+          end
+
+        if is_integer(start_line) and is_integer(end_line) do
+          comments =
+            meta
+            |> Keyword.get(:trailing_comments, [])
+            |> Enum.filter(fn comment ->
+              comment.line > start_line and comment.line < end_line
+            end)
+
+          [comments]
+        else
+          []
+        end
+
+      :error ->
+        []
     end
   end
 

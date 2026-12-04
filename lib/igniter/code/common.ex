@@ -311,6 +311,12 @@ defmodule Igniter.Code.Common do
 
   - `:placement` - `:after` | `:before`. Determines if the code goes `:after` or `:before` the current node. Defaults to `:after`.
   - `:expand_env?` - boolean. Whether or not to read the current file to use it's aliases for added code. Defaults to `true`. This option is a no-op on Elixir < 1.17.
+  - `:commented?` - When `true`, inserts the provided code as comments.
+  Defaults to `false`.
+  - `:leading_comments` - A list of strings placed before the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
+  - `:trailing_comments` - A list of strings placed after the commented code.
+  Used only when `:commented?` is `true`. Defaults to `[]`.
 
   ## Example:
 
@@ -328,7 +334,12 @@ defmodule Igniter.Code.Common do
       IO.puts(\\"Goodbye, world!\\")"
   """
   @spec add_code(Zipper.t(), String.t() | Macro.t(), [opt]) :: Zipper.t()
-        when opt: {:placement, :after | :before} | {:expand_env?, boolean()}
+        when opt:
+               {:placement, :after | :before}
+               | {:expand_env?, boolean()}
+               | {:commented?, boolean()}
+               | {:leading_comments, [String.t()]}
+               | {:trailing_comments, [String.t()]}
   def add_code(zipper, new_code, opts \\ [])
 
   def add_code(zipper, new_code, placement) when is_atom(placement) do
@@ -380,6 +391,9 @@ defmodule Igniter.Code.Common do
       end
 
     cond do
+      Keyword.get(opts, :commented?, false) ->
+        add_commented_code(zipper, new_code, placement, opts)
+
       upwards && extendable_block?(upwards.node) ->
         {:__block__, upwards_meta, upwards_code} = open_trailing_block(upwards.node, placement)
         index = Enum.count(zipper.path.left || [])
@@ -509,6 +523,78 @@ defmodule Igniter.Code.Common do
     end
   end
 
+  defp add_commented_code(zipper, new_code, placement, opts) do
+    leading_lines =
+      opts
+      |> Keyword.get(:leading_comments, [])
+      |> Enum.flat_map(&String.split(&1, "\n"))
+
+    code_lines =
+      new_code
+      |> Sourceror.to_string()
+      |> String.split("\n")
+
+    trailing_lines =
+      opts
+      |> Keyword.get(:trailing_comments, [])
+      |> Enum.flat_map(&String.split(&1, "\n"))
+
+    comments =
+      (leading_lines ++ code_lines ++ trailing_lines)
+      |> Enum.map(fn line ->
+        %{
+          line: 0,
+          column: 0,
+          text: if(line == "", do: "#", else: "# " <> line),
+          next_eol_count: 1,
+          previous_eol_count: 1
+        }
+      end)
+
+    Zipper.update(zipper, fn node ->
+      case placement do
+        :before ->
+          case node do
+            {_, meta, _} when is_list(meta) ->
+              Sourceror.prepend_comments(node, comments, :leading)
+
+            _ ->
+              {:__block__,
+               [
+                 leading_comments: comments,
+                 trailing_comments: [],
+                 line: 1
+               ], [node]}
+          end
+
+        :after ->
+          case node do
+            {_, meta, _} when is_list(meta) ->
+              if Keyword.has_key?(meta, :do) and
+                   Keyword.has_key?(meta, :end) do
+                {:__block__,
+                 [
+                   __sourceror__: %{trailing_block: true},
+                   leading_comments: [],
+                   trailing_comments: comments,
+                   line: meta[:line] || 1
+                 ], [node]}
+              else
+                Sourceror.append_comments(node, comments, :trailing)
+              end
+
+            _ ->
+              {:__block__,
+               [
+                 __sourceror__: %{trailing_block: true},
+                 leading_comments: [],
+                 trailing_comments: comments,
+                 line: 1
+               ], [node]}
+          end
+      end
+    end)
+  end
   @doc false
   # Plain quoted AST (e.g. from `quote`) contains bare literals. The formatter's
   # normalizer wraps those, but it does not normalize the value of a keyword or map

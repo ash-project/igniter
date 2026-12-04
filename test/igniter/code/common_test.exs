@@ -384,6 +384,225 @@ defmodule Igniter.Code.CommonTest do
           flunk("Should not reach this case")
       end
     end
+
+    test "adds code as a comment when commented?: true" do
+      result =
+        "import Config"
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      assert result ==
+               """
+               import Config
+               # config :my_app, enabled: true
+               """
+               |> String.trim_trailing()
+    end
+
+    test "keeps commented code inside the enclosing block" do
+      source = """
+      if config_env() == :prod do
+        # Keep this explanation.
+        config :my_app, enabled: false
+      end
+      """
+
+      {:ok, target} =
+        source
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.move_to(&match?({:config, _, _}, &1.node))
+
+      result =
+        target
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      if config_env() == :prod do
+        # Keep this explanation.
+        config :my_app, enabled: false
+        # config :my_app, enabled: true
+      end
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "places commented code after an entire do/end expression" do
+      source = """
+      if config_env() == :prod do
+        config :my_app, enabled: false
+      end
+      """
+
+      result =
+        source
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      if config_env() == :prod do
+        config :my_app, enabled: false
+      end
+
+      # config :my_app, enabled: true
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "comments every line when inserting before an expression" do
+      result =
+        "import Config"
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.add_code(
+          "config :my_app, enabled: true\nconfig :other_app, retries: 3",
+          commented?: true,
+          placement: :before
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      # config :my_app, enabled: true
+      # config :other_app, retries: 3
+      import Config
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "inserts commented code between expressions within a subtree" do
+      source = """
+      import Config
+      config :my_app, enabled: false
+      config :other_app, retries: 3
+      """
+
+      zipper =
+        source
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+
+      {:ok, updated} =
+        Common.within(zipper, fn subtree ->
+          {:ok, target} =
+            Common.move_to(
+              subtree,
+              &match?({:config, _, [_, _]}, &1.node)
+            )
+
+          {:ok,
+           Common.add_code(
+             target,
+             "config :my_app, enabled: true",
+             commented?: true
+           )}
+        end)
+
+      result =
+        updated
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      import Config
+      config :my_app, enabled: false
+      # config :my_app, enabled: true
+      config :other_app, retries: 3
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "inserts commented code before a list node" do
+      zipper =
+        "[1, 2]"
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.maybe_move_to_single_child_block()
+
+      result =
+        zipper
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true,
+          placement: :before
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      # config :my_app, enabled: true
+      [1, 2]
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "adds explanatory comments before commented code" do
+      result =
+        "import Config"
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true,
+          leading_comments: ["Uncomment to enable this feature."]
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      import Config
+      # Uncomment to enable this feature.
+      # config :my_app, enabled: true
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
+
+    test "adds explanatory comments around commented code" do
+      result =
+        "import Config"
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Common.add_code(
+          "config :my_app, enabled: true",
+          commented?: true,
+          leading_comments: ["Uncomment to enable this feature."],
+          trailing_comments: ["Restart the application after changing this."]
+        )
+        |> Zipper.root()
+        |> Sourceror.to_string()
+
+      expected = """
+      import Config
+      # Uncomment to enable this feature.
+      # config :my_app, enabled: true
+      # Restart the application after changing this.
+      """
+
+      assert result == String.trim_trailing(expected)
+    end
   end
 
   describe "add_code with trailing comments" do
