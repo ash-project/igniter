@@ -279,10 +279,11 @@ defmodule Igniter.Project.Config do
   * `on_scope_missing` - `t:on_scope_missing/0`. What to do when the scope cannot be found. Defaults to `:error`.
   * `commented?` - When `true`, inserts a separate commented configuration
   hint without changing existing active configuration. Defaults to `false`.
-  * `:leading_comments` - A list of strings placed before the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
-  * `:trailing_comments` - A list of strings placed after the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
+  * `:leading_comments` - A list of comment lines placed before the inserted code
+  (commented or not). Defaults to `[]`.
+  * `:trailing_comments` - A list of comment lines placed after the inserted code
+  (commented or not). Defaults to `[]`.
+  Comments are only added when new configuration is inserted, not when an existing value is updated.
   """
   @spec configure(
           Igniter.t(),
@@ -517,10 +518,11 @@ defmodule Igniter.Project.Config do
   * `after` - `t:after_predicate/0`. Moves to the last node that matches the predicate.
   * `commented?` - When `true`, inserts a separate commented configuration
   hint without changing existing active configuration. Defaults to `false`.
-  * `:leading_comments` - A list of strings placed before the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
-  * `:trailing_comments` - A list of strings placed after the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
+  * `:leading_comments` - A list of comment lines placed before the inserted code
+  (commented or not). Defaults to `[]`.
+  * `:trailing_comments` - A list of comment lines placed after the inserted code
+  (commented or not). Defaults to `[]`.
+  Comments are only added when new configuration is inserted, not when an existing value is updated.
   """
 
   @spec modify_configuration_code(

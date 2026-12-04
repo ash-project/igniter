@@ -313,10 +313,10 @@ defmodule Igniter.Code.Common do
   - `:expand_env?` - boolean. Whether or not to read the current file to use it's aliases for added code. Defaults to `true`. This option is a no-op on Elixir < 1.17.
   - `:commented?` - When `true`, inserts the provided code as comments.
   Defaults to `false`.
-  - `:leading_comments` - A list of strings placed before the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
-  - `:trailing_comments` - A list of strings placed after the commented code.
-  Used only when `:commented?` is `true`. Defaults to `[]`.
+  - `:leading_comments` - A list of comment lines placed before the inserted code
+  (commented or not). Defaults to `[]`.
+  - `:trailing_comments` - A list of comment lines placed after the inserted code
+  (commented or not). Defaults to `[]`.
 
   ## Example:
 
@@ -390,8 +390,17 @@ defmodule Igniter.Code.Common do
         Zipper.up(zipper.supertree)
       end
 
+    commented? = Keyword.get(opts, :commented?, false)
+
+    new_code =
+      if commented? do
+        new_code
+      else
+        attach_comments(new_code, opts)
+      end
+
     cond do
-      Keyword.get(opts, :commented?, false) ->
+      commented? ->
         add_commented_code(zipper, new_code, placement, opts)
 
       upwards && extendable_block?(upwards.node) ->
@@ -523,33 +532,53 @@ defmodule Igniter.Code.Common do
     end
   end
 
-  defp add_commented_code(zipper, new_code, placement, opts) do
-    leading_lines =
-      opts
-      |> Keyword.get(:leading_comments, [])
-      |> Enum.flat_map(&String.split(&1, "\n"))
+  defp comment_lines(opts, key) do
+    opts
+    |> Keyword.get(key, [])
+    |> Enum.flat_map(&String.split(&1, "\n"))
+  end
 
+  defp to_comments(lines) do
+    Enum.map(lines, fn line ->
+      %{
+        line: 0,
+        column: 0,
+        text: if(line == "", do: "#", else: "# " <> line),
+        next_eol_count: 1,
+        previous_eol_count: 1
+      }
+    end)
+  end
+
+  defp attach_comments(new_code, opts) do
+    leading = opts |> comment_lines(:leading_comments) |> to_comments()
+    trailing = opts |> comment_lines(:trailing_comments) |> to_comments()
+
+    if leading == [] and trailing == [] do
+      new_code
+    else
+      new_code =
+        case new_code do
+          {_, meta, _} when is_list(meta) -> new_code
+          other -> {:__block__, [], [other]}
+        end
+
+      new_code
+      |> Sourceror.prepend_comments(leading, :leading)
+      |> Sourceror.append_comments(trailing, :trailing)
+    end
+  end
+
+  defp add_commented_code(zipper, new_code, placement, opts) do
     code_lines =
       new_code
       |> Sourceror.to_string()
       |> String.split("\n")
 
-    trailing_lines =
-      opts
-      |> Keyword.get(:trailing_comments, [])
-      |> Enum.flat_map(&String.split(&1, "\n"))
-
     comments =
-      (leading_lines ++ code_lines ++ trailing_lines)
-      |> Enum.map(fn line ->
-        %{
-          line: 0,
-          column: 0,
-          text: if(line == "", do: "#", else: "# " <> line),
-          next_eol_count: 1,
-          previous_eol_count: 1
-        }
-      end)
+      (comment_lines(opts, :leading_comments) ++
+         code_lines ++ comment_lines(opts, :trailing_comments))
+      |> to_comments()
 
     Zipper.update(zipper, fn node ->
       case placement do

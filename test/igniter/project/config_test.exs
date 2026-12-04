@@ -781,6 +781,62 @@ defmodule Igniter.Project.ConfigTest do
       """)
     end
 
+    test "creates a commented hint with explanatory comments around uncommented config" do
+      test_project()
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:enabled],
+        true,
+        leading_comments: ["Uncomment to enable this feature."],
+        trailing_comments: ["Restart after changing this."]
+      )
+      |> assert_creates("config/fake.exs", """
+      import Config
+      # Uncomment to enable this feature.
+      config :fake, enabled: true
+      # Restart after changing this.
+      """)
+    end
+
+    test "adds explanatory comments to active configuration in an existing file" do
+      test_project(
+        files: %{
+          "config/fake.exs" => """
+          import Config
+          config :other, foo: :bar
+          """
+        }
+      )
+      |> Igniter.Project.Config.configure(
+        "fake.exs",
+        :fake,
+        [:enabled],
+        true,
+        leading_comments: ["Enables the feature."],
+        trailing_comments: ["Restart after changing this."]
+      )
+      |> assert_content_equals("config/fake.exs", """
+      import Config
+      # Enables the feature.
+      config :fake, enabled: true
+      # Restart after changing this.
+      config :other, foo: :bar
+      """)
+    end
+
+    test "does not duplicate explanatory comments on active configuration when run twice" do
+      test_project()
+      |> Igniter.Project.Config.configure("fake.exs", :fake, [:enabled], true,
+        leading_comments: ["Enables the feature."]
+      )
+      |> apply_igniter!()
+      |> Igniter.Project.Config.configure("fake.exs", :fake, [:enabled], true,
+        leading_comments: ["Enables the feature."]
+      )
+      |> assert_unchanged()
+    end
+
     test "does not duplicate a commented hint when run twice" do
       igniter =
         test_project()
