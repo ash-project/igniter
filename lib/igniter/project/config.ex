@@ -583,6 +583,7 @@ defmodule Igniter.Project.Config do
                 Keyword.take(opts, [:commented?, :leading_comments, :trailing_comments])
 
               [first | rest] = config_path
+              value = Common.normalize_quoted(value)
 
               config =
                 if simple_atom(first) do

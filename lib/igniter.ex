@@ -304,13 +304,20 @@ defmodule Igniter do
           zipper_updater
         ) :: t()
   def update_glob(igniter, glob, func) do
-    glob =
-      case glob do
-        %{__struct__: GlobEx} = glob -> glob
-        string -> GlobEx.compile!(Path.expand(string))
-      end
+    glob = compile_update_glob(glob)
 
-    igniter = include_glob(igniter, glob)
+    igniter
+    |> include_glob(glob)
+    |> update_included_glob(glob, func)
+  end
+
+  defp compile_update_glob(%{__struct__: GlobEx} = glob), do: glob
+  defp compile_update_glob(string), do: GlobEx.compile!(Path.expand(string))
+
+  # Runs `func` over the sources already in the igniter that match `glob`,
+  # without reading any new files from disk.
+  defp update_included_glob(igniter, glob, func) do
+    glob = compile_update_glob(glob)
 
     igniter.rewrite
     |> Task.async_stream(
@@ -421,7 +428,13 @@ defmodule Igniter do
     end
   end
 
-  @doc "Adds a task to the tasks list. Tasks will be run after all changes have been committed"
+  @doc """
+  Adds a task to the tasks list. Tasks will be run after all changes have been committed.
+
+  If any `mix.exs` has pending changes, `mix deps.get` is run once before the queued
+  tasks. If your task needs dependencies fetched even when no `mix.exs` changed,
+  queue `deps.get` first with `add_task(igniter, "deps.get")`.
+  """
   def add_task(igniter, task, argv \\ []) when is_binary(task) do
     %{igniter | tasks: igniter.tasks ++ [{task, argv}]}
   end
@@ -1108,19 +1121,27 @@ defmodule Igniter do
     end
   end
 
-  @doc "Runs an update over all elixir files"
+  @doc """
+  Runs an update over all elixir files.
+
+  Files are only read from disk the first time all elixir files are included
+  (see `include_all_elixir_files/1`). The updater is run every time.
+  """
   def update_all_elixir_files(igniter, updater) do
-    if igniter.assigns[:private][:included_all_elixir_files?] do
-      igniter
-    else
-      igniter
-      |> Igniter.Project.IgniterConfig.get(:source_folders)
-      |> Enum.reduce(igniter, fn source_folder, igniter ->
-        update_glob(igniter, Path.join(source_folder, "/**/*.{ex,exs}"), updater)
-      end)
-      |> update_glob("{test,config}/**/*.{ex,exs}", updater)
-      |> assign_private(:included_all_elixir_files?, true)
-    end
+    update =
+      if igniter.assigns[:private][:included_all_elixir_files?] do
+        &update_included_glob/3
+      else
+        &update_glob/3
+      end
+
+    igniter
+    |> Igniter.Project.IgniterConfig.get(:source_folders)
+    |> Enum.reduce(igniter, fn source_folder, igniter ->
+      update.(igniter, Path.join(source_folder, "/**/*.{ex,exs}"), updater)
+    end)
+    |> update.("{test,config}/**/*.{ex,exs}", updater)
+    |> assign_private(:included_all_elixir_files?, true)
   end
 
   @doc """
@@ -1149,6 +1170,10 @@ defmodule Igniter do
 
   @doc """
   Executes or dry-runs a given Igniter.
+
+  After writing changes, if any tasks are queued and any `mix.exs` (the root one or an
+  umbrella child's) had pending changes, `mix deps.get` is run before the queued tasks.
+  It is skipped when no `mix.exs` changed, or when the first queued task is `deps.get`.
   """
   def do_or_dry_run(igniter, opts \\ []) do
     if igniter.assigns[:test_mode?] do
@@ -1223,19 +1248,14 @@ defmodule Igniter do
             |> Kernel.||(!Enum.empty?(igniter.moves))
             |> Kernel.||(!Enum.empty?(igniter.rms))
             |> if do
+              # must be checked before writing, while the sources still count as changed
+              fetch_deps? = fetch_deps_before_tasks?(igniter)
+
               igniter.rewrite
               |> Rewrite.write_all()
               |> case do
                 {:ok, _result} ->
-                  if !Enum.empty?(igniter.tasks) do
-                    case Enum.at(igniter.tasks, 0) do
-                      {"deps.get", []} ->
-                        :ok
-
-                      _ ->
-                        Mix.shell().cmd("mix deps.get")
-                    end
-                  end
+                  if fetch_deps?, do: Mix.shell().cmd("mix deps.get")
 
                   igniter.mkdirs
                   |> Enum.map(&Path.expand(&1, "."))
@@ -1280,6 +1300,18 @@ defmodule Igniter do
         display_issues(igniter)
         :issues
     end
+  end
+
+  # Whether `do_or_dry_run/2` should run `mix deps.get` before the queued tasks.
+  # Only needed when a `mix.exs` (root or umbrella child) has pending changes,
+  # and not when the first queued task is already `deps.get`.
+  @doc false
+  def fetch_deps_before_tasks?(igniter) do
+    !Enum.empty?(igniter.tasks) &&
+      Enum.at(igniter.tasks, 0) != {"deps.get", []} &&
+      igniter.rewrite
+      |> Rewrite.sources()
+      |> Enum.any?(&(is_binary(&1.path) && Path.basename(&1.path) == "mix.exs" && changed?(&1)))
   end
 
   defp accepted_once(igniter) do

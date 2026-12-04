@@ -42,6 +42,54 @@ defmodule Igniter.Project.DepsTest do
                Igniter.Project.Deps.get_dep(igniter, :foobar)
     end
 
+    test "keeps an existing dependency that refers to a module attribute" do
+      mix_exs = """
+      defmodule Test.MixProject do
+        use Mix.Project
+
+        @all_targets [:rpi4, :rpi5]
+
+        def project do
+          [app: :test, version: "0.1.0", deps: deps()]
+        end
+
+        defp deps do
+          [
+            {:foobar, "~> 2.0", targets: @all_targets}
+          ]
+        end
+      end
+      """
+
+      test_project(files: %{"mix.exs" => mix_exs})
+      |> Igniter.Project.Deps.add_dep({:foobar, "~> 2.0"}, yes?: true)
+      |> assert_unchanged("mix.exs")
+    end
+
+    test "keeps an existing dependency that calls a function in mix.exs" do
+      mix_exs = """
+      defmodule Test.MixProject do
+        use Mix.Project
+
+        def project do
+          [app: :test, version: "0.1.0", deps: deps()]
+        end
+
+        defp deps do
+          [
+            {:foobar, foobar_version()}
+          ]
+        end
+
+        defp foobar_version, do: "~> 2.0"
+      end
+      """
+
+      test_project(files: %{"mix.exs" => mix_exs})
+      |> Igniter.Project.Deps.add_dep({:foobar, "~> 2.0"}, yes?: true)
+      |> assert_unchanged("mix.exs")
+    end
+
     test "can be configured to add deps to a specific variable" do
       igniter =
         test_project(
@@ -152,6 +200,48 @@ defmodule Igniter.Project.DepsTest do
       |> assert_has_patch("mix.exs", """
       - | {:foobar, "~> 2.0"}
       + | {:foobar, "~> 2.0", only: :test}
+      """)
+    end
+
+    test "sets the option when deps/0 uses the one-line do: form" do
+      test_project(
+        files: %{
+          "mix.exs" => """
+          defmodule Test.MixProject do
+            use Mix.Project
+
+            def project, do: [app: :test, version: "0.1.0", deps: deps()]
+
+            defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0"}]
+          end
+          """
+        }
+      )
+      |> Igniter.Project.Deps.set_dep_option(:foobar, :runtime, false)
+      |> assert_has_patch("mix.exs", """
+      - | defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0"}]
+      + | defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0", runtime: false}]
+      """)
+    end
+
+    test "adds to existing options when deps/0 uses the one-line do: form" do
+      test_project(
+        files: %{
+          "mix.exs" => """
+          defmodule Test.MixProject do
+            use Mix.Project
+
+            def project, do: [app: :test, version: "0.1.0", deps: deps()]
+
+            defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0", only: :test}]
+          end
+          """
+        }
+      )
+      |> Igniter.Project.Deps.set_dep_option(:foobar, :runtime, false)
+      |> assert_has_patch("mix.exs", """
+      - | defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0", only: :test}]
+      + | defp deps, do: [{:jason, "~> 1.0"}, {:foobar, "~> 2.0", only: :test, runtime: false}]
       """)
     end
   end
@@ -266,6 +356,89 @@ defmodule Igniter.Project.DepsTest do
 
       # Should not have failed to add the dependency (no duplicates created)
       refute :ash_authentication in (igniter.assigns[:failed_to_add_deps] || [])
+    end
+  end
+
+  describe "with a module defined before the `Mix.Project` module" do
+    @leading_module_mix_exs """
+    defmodule Mix.Tasks.Hello do
+      use Mix.Task
+
+      def run(_), do: :ok
+    end
+
+    defmodule Test.MixProject do
+      use Mix.Project
+
+      def project do
+        [
+          app: :test,
+          version: "0.1.0",
+          deps: deps()
+        ]
+      end
+
+      defp deps do
+        [
+          {:jason, "~> 1.0"}
+        ]
+      end
+    end
+    """
+
+    test "add_dep/3 adds the dependency" do
+      test_project(files: %{"mix.exs" => @leading_module_mix_exs})
+      |> Igniter.Project.Deps.add_dep({:foobar, "~> 2.0"})
+      |> assert_has_patch("mix.exs", """
+      + |      {:foobar, "~> 2.0"},
+      """)
+    end
+
+    test "get_dep/2 finds the dependency" do
+      igniter = test_project(files: %{"mix.exs" => @leading_module_mix_exs})
+
+      assert {:ok, "{:jason, \"~> 1.0\"}"} = Igniter.Project.Deps.get_dep(igniter, :jason)
+      assert {:ok, nil} = Igniter.Project.Deps.get_dep(igniter, :foobar)
+    end
+
+    test "set_dep_option/4 sets the option" do
+      test_project(files: %{"mix.exs" => @leading_module_mix_exs})
+      |> Igniter.Project.Deps.set_dep_option(:jason, :only, :test)
+      |> assert_has_patch("mix.exs", """
+      - |      {:jason, "~> 1.0"}
+      + |      {:jason, "~> 1.0", only: :test}
+      """)
+    end
+
+    test "remove_dep/2 removes the dependency" do
+      igniter =
+        test_project(files: %{"mix.exs" => @leading_module_mix_exs})
+        |> Igniter.Project.Deps.remove_dep(:jason)
+        |> assert_has_patch("mix.exs", """
+        - |      {:jason, "~> 1.0"}
+        """)
+
+      assert igniter.warnings == []
+    end
+  end
+
+  describe "without a `deps/0` function" do
+    test "add_dep/3 warns instead of raising" do
+      test_project(
+        files: %{
+          "mix.exs" => """
+          defmodule Test.MixProject do
+            use Mix.Project
+
+            def project do
+              [app: :test, version: "0.1.0"]
+            end
+          end
+          """
+        }
+      )
+      |> Igniter.Project.Deps.add_dep({:foobar, "~> 2.0"})
+      |> assert_has_warning(&String.contains?(&1, "Could not add dependency"))
     end
   end
 

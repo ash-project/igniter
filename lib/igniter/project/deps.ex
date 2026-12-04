@@ -68,6 +68,21 @@ defmodule Igniter.Project.Deps do
           Igniter.add_warning(igniter, error)
         end
 
+      nil ->
+        error = """
+        Could not add dependency #{inspect({name, version})}
+
+        `mix.exs` does not contain a module that uses `Mix.Project` with a `deps/0` function.
+
+        Please add the dependency manually.
+        """
+
+        if opts[:error?] do
+          Igniter.add_issue(igniter, error)
+        else
+          Igniter.add_warning(igniter, error)
+        end
+
       {:ok, current} ->
         if opts[:on_exists] == :skip do
           igniter
@@ -82,7 +97,7 @@ defmodule Igniter.Project.Deps do
               Code.eval_string("{#{inspect(name)}, #{inspect(version)}}") |> elem(0)
             end
 
-          current = Code.eval_string(current) |> elem(0)
+          current = eval_dep_declaration(current)
 
           {desired, current} =
             case {desired, current} do
@@ -96,36 +111,57 @@ defmodule Igniter.Project.Deps do
                 {desired, current}
             end
 
-          if desired == current do
-            if opts[:notify_on_present?] do
-              Mix.shell().info(
-                "Dependency #{name} is already in mix.exs with the desired version. Skipping."
-              )
-            end
+          cond do
+            match?({:unevaluable, _}, current) ->
+              if opts[:notify_on_present?] do
+                Mix.shell().info(
+                  "Dependency #{name} is already in mix.exs and refers to code in mix.exs. Skipping."
+                )
+              end
 
-            igniter
-          else
-            if opts[:yes?] ||
-                 Igniter.Util.IO.yes?("""
-                 Dependency #{name} is already in mix.exs. Should we replace it?
-
-                 Desired: `#{inspect(desired)}`
-                 Found: `#{inspect(current)}`
-                 """) do
-              do_add_dependency(igniter, name, version, opts)
-            else
               igniter
-            end
+
+            desired == current ->
+              if opts[:notify_on_present?] do
+                Mix.shell().info(
+                  "Dependency #{name} is already in mix.exs with the desired version. Skipping."
+                )
+              end
+
+              igniter
+
+            true ->
+              if opts[:yes?] ||
+                   Igniter.Util.IO.yes?("""
+                   Dependency #{name} is already in mix.exs. Should we replace it?
+
+                   Desired: `#{inspect(desired)}`
+                   Found: `#{inspect(current)}`
+                   """) do
+                do_add_dependency(igniter, name, version, opts)
+              else
+                igniter
+              end
           end
         end
     end
+  end
+
+  # A dependency declaration can refer to things that only exist inside the
+  # `mix.exs` module, like module attributes (`targets: @all_targets`) or
+  # private functions. Those can't be evaluated on their own, so they can't be
+  # compared with the desired declaration either. They're left as they are.
+  defp eval_dep_declaration(string) do
+    string |> Code.eval_string() |> elem(0)
+  rescue
+    _ -> {:unevaluable, string}
   end
 
   @doc "Sets a dependency option for an existing dependency"
   @spec set_dep_option(Igniter.t(), atom(), atom(), quoted :: term) :: Igniter.t()
   def set_dep_option(igniter, name, key, quoted) do
     Igniter.update_elixir_file(igniter, "mix.exs", fn zipper ->
-      with {:ok, zipper} <- Igniter.Code.Module.move_to_module_using(zipper, Mix.Project),
+      with {:ok, zipper} <- move_to_mix_project(zipper),
            {:ok, zipper} <- Igniter.Code.Function.move_to_defp(zipper, :deps, 0),
            true <- Igniter.Code.List.list?(zipper),
            {:ok, zipper} <-
@@ -167,7 +203,9 @@ defmodule Igniter.Project.Deps do
               )
             else
               _ ->
-                Igniter.Code.Tuple.append_elem(zipper, [{key, quoted}])
+                Igniter.Code.Tuple.append_elem(zipper, [
+                  {{:__block__, [format: :keyword], [key]}, quoted}
+                ])
             end
         end
       else
@@ -192,7 +230,8 @@ defmodule Igniter.Project.Deps do
   end
 
   @doc "Gets the current dependency declaration in mix.exs for a given dependency."
-  @spec get_dep(Igniter.t(), name :: atom()) :: {:ok, nil | String.t()} | {:error, String.t()}
+  @spec get_dep(Igniter.t(), name :: atom()) ::
+          {:ok, nil | String.t()} | {:error, String.t()} | nil
   def get_dep(igniter, name) do
     zipper =
       igniter
@@ -202,7 +241,7 @@ defmodule Igniter.Project.Deps do
       |> Rewrite.Source.get(:quoted)
       |> Zipper.zip()
 
-    with {:ok, zipper} <- Igniter.Code.Module.move_to_module_using(zipper, Mix.Project),
+    with {:ok, zipper} <- move_to_mix_project(zipper),
          {:ok, zipper} <- Igniter.Code.Function.move_to_defp(zipper, :deps, 0) do
       case igniter.assigns[:igniter_exs][:deps_location] || :last_list_literal do
         {m, f, a} ->
@@ -262,6 +301,19 @@ defmodule Igniter.Project.Deps do
     end
   end
 
+  # `Igniter.Code.Module.move_to_module_using/2` only checks the first
+  # `defmodule`, so look through every top-level `defmodule` in mix.exs.
+  defp move_to_mix_project(zipper) do
+    zipper
+    |> Igniter.Code.Function.move_to_function_call_in_current_scope(:defmodule, 2, fn zipper ->
+      match?({:ok, _}, Igniter.Code.Module.move_to_module_using(zipper, Mix.Project))
+    end)
+    |> case do
+      {:ok, zipper} -> Igniter.Code.Module.move_to_module_using(zipper, Mix.Project)
+      :error -> :error
+    end
+  end
+
   defp get_dep_declaration(zipper, name) do
     case Igniter.Code.List.move_to_list_item(zipper, fn item ->
            if Igniter.Code.Tuple.tuple?(item) do
@@ -289,7 +341,7 @@ defmodule Igniter.Project.Deps do
   def remove_dep(igniter, name) do
     igniter
     |> Igniter.update_elixir_file("mix.exs", fn zipper ->
-      with {:ok, zipper} <- Igniter.Code.Module.move_to_module_using(zipper, Mix.Project),
+      with {:ok, zipper} <- move_to_mix_project(zipper),
            {:ok, zipper} <- Igniter.Code.Function.move_to_defp(zipper, :deps, 0) do
         case igniter.assigns[:igniter_exs][:deps_location] || :last_list_literal do
           {m, f, a} ->
@@ -405,7 +457,7 @@ defmodule Igniter.Project.Deps do
 
     igniter
     |> Igniter.update_elixir_file("mix.exs", fn zipper ->
-      with {:ok, zipper} <- Igniter.Code.Module.move_to_module_using(zipper, Mix.Project),
+      with {:ok, zipper} <- move_to_mix_project(zipper),
            {:ok, zipper} <- Igniter.Code.Function.move_to_defp(zipper, :deps, 0) do
         case igniter.assigns[:igniter_exs][:deps_location] || :last_list_literal do
           {m, f, a} ->

@@ -12,6 +12,57 @@ See [Conventional Commits](Https://conventionalcommits.org) for commit guideline
 
 <!-- changelog -->
 
+## [v0.9.0](https://github.com/ash-project/igniter/compare/v0.8.6...v0.9.0) (2026-11-27)
+
+
+
+
+### Features:
+
+* support --runtime option (#419) by jbfawcett24
+
+### Bug Fixes:
+
+* don't crash in add_dep when the existing dep can't be evaluated (#420) by Lars Wikman
+
+* don't double-wrap formatter AST in Igniter.Code.Keyword.keywordify/2 by Zach Daniel
+
+## [v0.8.6](https://github.com/ash-project/igniter/compare/v0.8.5...v0.8.6) (2026-11-24)
+
+
+
+
+### Bug Fixes:
+
+* purge consolidated protocols before installing by Zach Daniel
+
+* normalize quoted AST before placing it in keyword/map values by Zach Daniel
+
+* run updater in update_all_elixir_files after include_all_elixir_files by Zach Daniel
+
+* set_dep_option writes a keyword list in one-line deps/0 (#415) by Tom Hoenderdos
+
+* find the Mix.Project module when it is not the first in mix.exs (#414) by Tom Hoenderdos
+
+## [v0.8.5](https://github.com/ash-project/igniter/compare/v0.8.4...v0.8.5) (2026-10-25)
+
+
+
+
+### Bug Fixes:
+
+* add nil to Igniter.Project.Deps.get_dep/2 spec (#410) by Łukasz Samson
+
+* insert child right after the last `after:` match in add_new_child/3 (#407) by Peter Shoukry
+
+* ensure notices are printed on upgrades by Zach Daniel
+
+### Improvements:
+
+* only fetch deps before tasks when mix.exs changed (#412) by andyl
+
+* update Igniter.Code.Pattern for recent ExAST (#408) by Danila Poyarkov
+
 ## [v0.8.4](https://github.com/ash-project/igniter/compare/v0.8.3...v0.8.4) (2026-09-07)
 
 
