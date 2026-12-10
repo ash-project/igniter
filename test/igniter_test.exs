@@ -80,6 +80,30 @@ defmodule IgniterTest do
   end
 
   describe "diff formatting" do
+    @tag :tmp_dir
+    test "normalizes CRLF when displaying file updates", %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "example.txt")
+      File.write!(path, "first\r\nold\r\nlast\r\n")
+      source = Rewrite.Source.read!(path)
+      updated = Rewrite.Source.update(source, :content, "first\nnew\nlast\n")
+
+      assert Igniter.diff([updated], color?: false) ==
+               """
+
+               Update: #{path}
+
+               1 1   |first
+               2   - |old
+                 2 + |new
+               3 3   |last
+               4 4   |
+
+               """
+
+      normalized = Rewrite.Source.update(source, :content, "first\nold\nlast\n")
+      assert Igniter.diff([normalized], color?: false) == ""
+    end
+
     test "contains uniform blank lines between diffs" do
       igniter =
         test_project()

@@ -1566,7 +1566,9 @@ defmodule Igniter do
         end
 
       String.valid?(Rewrite.Source.get(source, :content)) ->
-        diff = Rewrite.Source.diff(source, color: color?) |> IO.iodata_to_binary()
+        original = display_content(Rewrite.Source.get(source, :content, 1))
+        current = display_content(Rewrite.Source.get(source, :content))
+        diff = TextDiff.format(original, current, color: color?) |> IO.iodata_to_binary()
 
         if String.trim(diff) != "" do
           """
@@ -1589,6 +1591,10 @@ defmodule Igniter do
       true ->
         ""
     end
+  end
+
+  defp display_content(content) do
+    String.trim_trailing(String.replace(content, "\r\n", "\n")) <> "\n"
   end
 
   @doc false
