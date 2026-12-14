@@ -80,17 +80,7 @@ defmodule Mix.Tasks.Igniter.InitLibrary do
             "checking for igniter in project"
         end
 
-      if !Process.get(:updated_igniter?) do
-        Igniter.Installer.Loading.with_spinner(
-          "Updating project's igniter dependency",
-          fn ->
-            System.cmd("mix", ["deps.update", "igniter"], stderr_to_stdout: true)
-          end,
-          verbose?: "--verbose" in argv
-        )
-
-        Process.put(:updated_igniter?, true)
-      end
+      Igniter.Installer.TaskHelpers.update_igniter("igniter.init_library", argv)
 
       Igniter.Installer.Loading.with_spinner(
         message,

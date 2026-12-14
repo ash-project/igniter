@@ -93,7 +93,7 @@ defmodule Igniter.Installer.TaskHelpers do
     prevent_infinite_loops!(argv)
     load_deps(argv)
     ensure_apps_started!()
-    update_igniter(argv)
+    update_igniter(task_name, argv)
 
     argv = Enum.reject(argv, &(&1 in ["--igniter-repeat", "--from-igniter-new"]))
 
@@ -251,19 +251,78 @@ defmodule Igniter.Installer.TaskHelpers do
     )
   end
 
-  defp update_igniter(argv) do
-    if !Process.get(:updated_igniter?) do
-      Igniter.Installer.Loading.with_spinner(
-        "Updating project's igniter dependency",
-        fn ->
-          System.cmd("mix", ["deps.update", "igniter"], stderr_to_stdout: true)
-        end,
-        verbose?: "--verbose" in argv
-      )
+  # Tasks that move dependencies themselves. Bumping igniter before they run
+  # would change packages the user didn't name, and because the upgrade task
+  # snapshots mix.lock after this point, igniter's own upgraders would be skipped.
+  @skip_igniter_update_tasks ["igniter.upgrade", "igniter.apply_upgrades"]
 
-      Process.put(:updated_igniter?, true)
+  @doc false
+  # Best-effort bump of the project's igniter dependency before a wrapped task.
+  #
+  # Only igniter is unlocked. `mix deps.update igniter` would unlock igniter's
+  # whole dependency tree (req, finch, mint, plug, ...) and quietly move packages
+  # the user never asked about. If the latest igniter can't be resolved against
+  # the rest of the current lock, the lock is restored and igniter stays put.
+  def update_igniter(task_name, argv) do
+    cond do
+      Process.get(:updated_igniter?) ->
+        :ok
+
+      task_name in @skip_igniter_update_tasks ->
+        :ok
+
+      true ->
+        Process.put(:updated_igniter?, true)
+        update_only_igniter(argv)
     end
   end
+
+  defp update_only_igniter(argv) do
+    with true <- File.exists?("mix.lock"),
+         old_lock = Mix.Dep.Lock.read(),
+         true <- Map.has_key?(old_lock, :igniter) do
+      original_contents = File.read!("mix.lock")
+      Mix.Dep.Lock.write(Map.delete(old_lock, :igniter))
+
+      Igniter.Installer.Loading.with_spinner(
+        "Updating project's igniter dependency",
+        fn -> System.cmd("mix", ["deps.get"], stderr_to_stdout: true) end,
+        verbose?: "--verbose" in argv
+      )
+      |> case do
+        {_, 0} ->
+          report_lock_changes(old_lock, Mix.Dep.Lock.read())
+
+        _ ->
+          File.write!("mix.lock", original_contents)
+      end
+    end
+
+    :ok
+  end
+
+  defp report_lock_changes(old_lock, new_lock) do
+    changes =
+      (Map.keys(old_lock) ++ Map.keys(new_lock))
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.filter(&(Map.get(old_lock, &1) != Map.get(new_lock, &1)))
+
+    if changes != [] do
+      Mix.shell().info("Updated project's igniter dependency:")
+
+      for dep <- changes do
+        Mix.shell().info(
+          "  #{dep} #{lock_version(old_lock[dep])} => #{lock_version(new_lock[dep])}"
+        )
+      end
+    end
+  end
+
+  defp lock_version(nil), do: "(none)"
+  defp lock_version(entry) when elem(entry, 0) == :hex, do: elem(entry, 2)
+  defp lock_version(entry) when elem(entry, 0) == :git, do: String.slice(elem(entry, 2), 0, 7)
+  defp lock_version(_), do: "(changed)"
 
   defp ensure_apps_started! do
     archives_path = Mix.path_for(:archives)
