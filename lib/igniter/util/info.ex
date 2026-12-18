@@ -373,13 +373,41 @@ defmodule Igniter.Util.Info do
         :strict
       end
 
-    OptionParser.parse!(
-      argv,
-      [
-        {options_key, clean_csv(merged_schema.schema || [])},
-        {:aliases, merged_schema.aliases || []}
-      ]
-    )
+    switches = merged_schema.schema || []
+    aliases = merged_schema.aliases || []
+    opts = [{options_key, clean_csv(switches)}, {:aliases, aliases}]
+
+    try do
+      OptionParser.parse!(argv, opts)
+    rescue
+      error in OptionParser.ParseError ->
+        {_, _, invalid} = OptionParser.parse(argv, opts)
+        hints = usage_hints(invalid, switches, aliases)
+        help = "Run `mix help #{task_name}` for more information."
+        message = error.message <> "\n\n" <> Enum.join(hints ++ [help], "\n")
+        reraise %{error | message: message}, __STACKTRACE__
+    end
+  end
+
+  defp usage_hints(invalid, switches, aliases) do
+    types = Map.new(switches, fn {key, type} -> {switch_name(key), type} end)
+    names = Map.new(aliases, fn {short, key} -> {"-#{short}", switch_name(key)} end)
+
+    for {flag, _} <- invalid,
+        name = Map.get(names, flag, flag),
+        type = types[name],
+        uniq: true do
+      case List.wrap(type) -- [:keep] do
+        [:boolean] -> "Usage: #{name}"
+        [:count] -> "Usage: #{name}"
+        [] -> "Usage: #{name} <string>"
+        [value_type | _] -> "Usage: #{name} <#{value_type}>"
+      end
+    end
+  end
+
+  defp switch_name(key) do
+    "--" <> String.replace(to_string(key), "_", "-")
   end
 
   defp clean_csv(schema) do

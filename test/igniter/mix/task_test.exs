@@ -13,8 +13,10 @@ defmodule Igniter.Mix.TaskTest do
     def info(_argv, _parent) do
       %Igniter.Mix.Task.Info{
         schema: [
-          option: :string
+          option: :string,
+          max_count: :integer
         ],
+        aliases: [o: :option],
         positional: [
           :a,
           b: [
@@ -85,6 +87,38 @@ defmodule Igniter.Mix.TaskTest do
     after
       Mix.shell(shell)
     end
+  end
+
+  describe "invalid task options" do
+    test "shows string usage for a missing value" do
+      assert argument_error(["foo", "--option"]) =~ "Usage: --option <string>"
+    end
+
+    test "shows integer usage for an invalid value" do
+      assert argument_error(["foo", "--max-count", "many"]) =~ "Usage: --max-count <integer>"
+    end
+
+    test "shows the canonical option for an alias" do
+      assert argument_error(["foo", "-o"]) =~ "Usage: --option <string>"
+    end
+
+    test "preserves the unknown option diagnostic without guessing a type" do
+      refute argument_error(["foo", "--unknown"]) =~ "Usage:"
+    end
+  end
+
+  defp argument_error(argv) do
+    info = ExampleTask.info(argv, nil)
+
+    original =
+      assert_raise OptionParser.ParseError, fn ->
+        OptionParser.parse!(argv, strict: info.schema, aliases: info.aliases)
+      end
+
+    error = assert_raise OptionParser.ParseError, fn -> ExampleTask.run(argv) end
+    assert error.message =~ original.message
+    assert error.message =~ "mix help #{Mix.Task.task_name(ExampleTask)}"
+    error.message
   end
 
   test "it parses options" do
