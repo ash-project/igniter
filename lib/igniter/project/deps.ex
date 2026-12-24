@@ -203,6 +203,8 @@ defmodule Igniter.Project.Deps do
               )
             else
               _ ->
+                quoted = if is_list(quoted), do: {:__block__, [], [quoted]}, else: quoted
+
                 Igniter.Code.Tuple.append_elem(zipper, [
                   {{:__block__, [format: :keyword], [key]}, quoted}
                 ])

@@ -203,6 +203,17 @@ defmodule Igniter.Project.DepsTest do
       """)
     end
 
+    test "sets a list option when no options exist" do
+      test_project()
+      |> Igniter.Project.Deps.add_dep({:foobar, "~> 2.0"})
+      |> apply_igniter!()
+      |> Igniter.Project.Deps.set_dep_option(:foobar, :only, [:dev, :test])
+      |> assert_has_patch("mix.exs", """
+      - | {:foobar, "~> 2.0"}
+      + | {:foobar, "~> 2.0", only: [:dev, :test]}
+      """)
+    end
+
     test "sets the option when deps/0 uses the one-line do: form" do
       test_project(
         files: %{
