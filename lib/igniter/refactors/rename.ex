@@ -21,7 +21,7 @@ defmodule Igniter.Refactors.Rename do
 
   - `alias Foo.Bar` — the alias declaration and all `Bar.*` call sites are renamed.
   - `alias Foo.{Bar, Other}` — the declaration and call sites are renamed.
-    Spitfire does not macro-expand the brace form, so resolution falls back to
+    Spitfire < 0.5 does not macro-expand the brace form, so resolution falls back to
     an explicit AST scan.
   - `alias Foo.Bar, as: B` — only the declaration is updated (`alias Foo.Baz, as: B`).
     `B.*` call sites are left untouched because the `as:` clause still resolves correctly.

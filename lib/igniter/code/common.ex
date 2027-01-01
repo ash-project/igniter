@@ -978,7 +978,9 @@ defmodule Igniter.Code.Common do
   def use_aliases(new_code, current_code) do
     case current_env(current_code) do
       {:ok, env} ->
-        Macro.prewalk(new_code, fn
+        new_code
+        |> hide_alias_targets()
+        |> Macro.prewalk(fn
           {:__aliases__, _, parts} = node ->
             case use_alias(env, parts) do
               {:alias, new_parts} ->
@@ -1029,10 +1031,31 @@ defmodule Igniter.Code.Common do
           node ->
             node
         end)
+        |> restore_alias_targets()
 
       _ ->
         new_code
     end
+  end
+
+  # The module named by an `alias` must not itself be shortened: with `alias Ns.{Foo, Bar}` in
+  # scope, `alias Ns.Bar` would turn into `alias Bar`. Metadata is not traversed, so we keep the
+  # target there while the rest of the code is rewritten.
+  defp hide_alias_targets(code) do
+    Macro.prewalk(code, fn
+      {:alias, meta, [target | opts]} ->
+        {:alias, meta, [{:__alias_target__, [target: target], []} | opts]}
+
+      node ->
+        node
+    end)
+  end
+
+  defp restore_alias_targets(code) do
+    Macro.prewalk(code, fn
+      {:__alias_target__, [target: target], []} -> target
+      node -> node
+    end)
   end
 
   defp imported?(env, split, name, arity) do

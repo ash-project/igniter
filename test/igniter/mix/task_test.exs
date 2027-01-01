@@ -116,7 +116,9 @@ defmodule Igniter.Mix.TaskTest do
       end
 
     error = assert_raise OptionParser.ParseError, fn -> ExampleTask.run(argv) end
-    assert error.message =~ original.message
+    # Newer Elixir versions append the supported options, which include igniter's global options
+    [diagnostic | _] = String.split(original.message, "\n\nSupported options:")
+    assert error.message =~ diagnostic
     assert error.message =~ "mix help #{Mix.Task.task_name(ExampleTask)}"
     error.message
   end

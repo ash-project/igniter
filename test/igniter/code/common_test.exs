@@ -1058,6 +1058,24 @@ defmodule Igniter.Code.CommonTest do
       assert expected == subtree_replaced |> Zipper.topmost_root() |> Sourceror.to_string()
     end
 
+    test "does not shorten the target of an alias using the aliases in scope" do
+      zipper =
+        """
+        alias Ns.Bar
+        :replace_me
+        """
+        |> Sourceror.parse_string!()
+        |> Zipper.zip()
+        |> Zipper.find(&match?({:__block__, _, [:replace_me]}, &1))
+        |> Common.replace_code("""
+        alias Ns.Bar
+        Ns.Bar.call()
+        """)
+
+      assert zipper |> Zipper.topmost_root() |> Sourceror.to_string() ==
+               "alias Ns.Bar\nalias Ns.Bar\nBar.call()"
+    end
+
     test "replaces in blocks" do
       zipper =
         """
